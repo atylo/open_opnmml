@@ -98,7 +98,9 @@ int main(int argc, char** argv) {
     std::string text;
     if (!cli::readFile(path, text)) return 1;
     static Song s;
-    if (!compile(text.c_str(), s)) { fprintf(stderr, "%s\n", s.describeError(path).c_str()); return 1; }
+    bool compiled = compile(text.c_str(), s);
+    cli::printWarnings(s, path);                  // what the compiler ignored without a word (stderr; nothing when there is nothing to say)
+    if (!compiled) { fprintf(stderr, "%s\n", s.describeError(path).c_str()); return 1; }
 
     printf("title: %s\nmachine: %s\ntotal_offset (internal, n+8): %d\n", s.titleOf(0).c_str(),
            s.machine == M_X1 ? "x1" : s.machine == M_MZ ? "mz" : "pc88", s.totalOffset);

@@ -89,6 +89,8 @@ public:
     const Song* song = nullptr;
     SeqCh ch[11];
     int  tempo = 120;
+    int64_t musicTicks = 0;                      // NOT in the original, only counted: musical ticks (48 per quarter note) since start() / reset().
+                                                 // The interactive player follows the position in the song with it; nothing in the engine reads it.
 private:
     IChip* chip;
     int  counter = 0, fadeAcc = 0, fadeStep = 0;  // +4176 +4180 +4181

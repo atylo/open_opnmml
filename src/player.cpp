@@ -83,6 +83,15 @@ void collectFolder(const std::string& dir, int depth, std::vector<std::string>& 
     }
 }
 
+// A chip that does nothing (the same as the one that measures the length of a song, songlen.cpp)
+struct NullChip : IChip {
+    int shadow[32] = {0};
+    int  mode() const override { return 0; }
+    void write(int reg, int val) override { if (reg >= 0 && reg < 32) shadow[reg] = val; }
+    void writeOpn(int reg, int val) override { write(reg, val); }
+    int  read(int reg) override { return (reg >= 0 && reg < 32) ? shadow[reg] : 0; }
+};
+
 const int kVolumeStep = 4;      // one press of + or -: 4 steps of the master volume = about 0.9 dB (27 steps = 6 dB)
 const int kTempoStep = 5;       // one press of [ or ]: 5 beats per minute
 const int kSlot = 3;            // the game plays its background music in slot 3
@@ -97,6 +106,24 @@ int channelOfKey(int c) {
 }
 
 }  // namespace
+
+// The position in the song.  The real engine runs at whatever tempo the user has set; this copy of the sequencer (it drives no sound) is given
+// exactly as many musical ticks as the real one has had, but it runs at the song's OWN tempo, so the milliseconds it has used are the time the song
+// would have needed to get to the same place.  (Its own `t` commands set its tempo; the real one's are overridden by the [ and ] keys.)
+struct Player::Position {
+    NullChip chip;
+    std::unique_ptr<Song> song;                  // the compiled song the sequencer reads: it must stay alive
+    Sequencer seq;
+    long ms = 0;                                 // steps of 1 ms taken
+    explicit Position(std::unique_ptr<Song> s) : song(std::move(s)), seq(&chip) { seq.load(song.get()); seq.start(0); }
+    void advanceTo(int64_t ticks) {
+        Sequencer* slots[1] = { &seq };
+        // (at most 5 s of the song's time per call: a song that sits at a tempo so slow that it never ticks must not hang the player)
+        for (int guard = 0; seq.musicTicks < ticks && guard < 5000; guard++) { step1ms(slots, 1, &chip, 0); ms++; }
+    }
+};
+
+Player::~Player() {}
 
 Player::Player(const Options& o) : opt(o), once(o.once) {
     memset(carry, 0, sizeof carry);
@@ -139,6 +166,12 @@ bool Player::readTrack(int idx, std::string& text) {
     return ok;
 }
 
+// what the compiler ignored in the file without a word, one message per warning
+void Player::sayWarnings(const Song& song, const std::string& path) {
+    for (size_t i = 0; i < song.warnings.size(); i++) say(song.describeWarning(path.c_str(), song.warnings[i]));
+    if (song.warningsDropped > 0) say(path + ": warning: ... and " + std::to_string(song.warningsDropped) + " more.");
+}
+
 // Build a fresh engine for the file and start it.  Nothing changes when the file cannot be played.
 bool Player::loadTrack(int idx) {
     std::string text;
@@ -148,7 +181,9 @@ bool Player::loadTrack(int idx) {
     // Compile once on its own to learn what the file is written for (machine, dialect, which channels have music) and how long it is,
     // the same way mmlplay does.
     std::unique_ptr<Song> song(new Song);
-    if (!compile(text.c_str(), *song)) { say(song->describeError(path.c_str())); return false; }
+    bool compiled = compile(text.c_str(), *song);
+    sayWarnings(*song, path);                   // what the compiler ignored without a word: lines that stay on the screen
+    if (!compiled) { say(song->describeError(path.c_str())); return false; }
     int device = (song->machine == M_X1) ? Mixer::DEVICE_X1 : (song->machine == M_MZ) ? Mixer::DEVICE_MZ : Mixer::DEVICE_PC88;
 
     std::unique_ptr<Mixer> m;
@@ -164,18 +199,20 @@ bool Player::loadTrack(int idx) {
         return false;
     }
 
-    SongTiming timing;
-    bool haveTiming = measureSong(*song, 0, timing) && !timing.truncated;
+    SongTiming tm;
+    bool haveTiming = measureSong(*song, 0, tm) && !tm.truncated;
 
     mx = std::move(m);
     cur = idx;
     st = PLAYING;
-    isPaused = false; allDone = false; autoAdvance = false;
+    isPaused = false; autoAdvance = false;
     pendingIdx = -1;
     mute = 0;
     x1Dialect = song->x1Mode;
     deviceName = device == Mixer::DEVICE_X1 ? "X1" : device == Mixer::DEVICE_MZ ? "MZ" : "PC88";
-    onceMs = haveTiming ? timing.onceMs : -1;
+    onceMs = haveTiming ? tm.onceMs : -1;
+    timing = tm;
+    posMs = 0;
     delivered = 0; peak = 0; tailBlocks = 0; winPos = 0;
     carryPos = carryLen = 0;
     for (int i = 0; i < kWin; i++) lo[i] = hi[i] = 0;
@@ -197,27 +234,25 @@ bool Player::loadTrack(int idx) {
             say("warning: this file has music on channel(s) " + silent + ", but the MZ device has no FM sound: those channels are silent "
                 "(the original plugin does the same).");
     }
+    pos.reset(new Position(std::move(song)));
+    if (once) pos->seq.setLooping(false);
     return true;
 }
 
-// Load track idx; when it cannot be played go on to the next one in direction dir.  `automatic`: the player moved on by itself, so the
-// end of the list ends the playlist instead of wrapping round.
-void Player::startFrom(int idx, int dir, bool automatic) {
+// Load track idx; when it cannot be played go on to the next one in direction dir (the list goes round).
+void Player::startFrom(int idx, int dir) {
     int n = (int)files.size();
     for (int tries = 0; tries < n; tries++) {
-        int i = idx + dir * tries;
-        if (automatic) { if (i < 0 || i >= n) break; }
-        else i = ((i % n) + n) % n;
+        int i = (((idx + dir * tries) % n) + n) % n;
         if (loadTrack(i)) return;
     }
     say("no file could be played.");
     st = IDLE;
-    if (automatic) allDone = true;
 }
 
 bool Player::begin() {
     if (files.empty()) return false;
-    startFrom(0, +1, true);
+    startFrom(0, +1);
     return st == PLAYING;
 }
 
@@ -240,7 +275,7 @@ std::vector<std::string> Player::helpLines() {
 
 void Player::goTo(int idx) {
     // `idx` was worked out by the caller; pendingDir tells in which direction to look further if that file cannot be played
-    if (st == IDLE || isPaused) { isPaused = false; startFrom(idx, pendingDir, false); return; }
+    if (st == IDLE || isPaused) { isPaused = false; startFrom(idx, pendingDir); return; }
     if (st == PLAYING) { mx->stopSlot(kSlot); st = STOPPING; }       // the game's own way of ending music: a quick fade, then the next
     pendingIdx = idx;
     autoAdvance = false;
@@ -252,7 +287,7 @@ void Player::key(int c) {
     int n = (int)files.size();
 
     if (c == ' ') {
-        if (st == IDLE) { allDone = false; isPaused = false; pendingDir = 1; startFrom(cur, 1, false); }
+        if (st == IDLE) { isPaused = false; pendingDir = 1; startFrom(cur, 1); }
         else isPaused = !isPaused;
     } else if (c == 's' || c == 'S') {
         if (st == PLAYING) { isPaused = false; mx->stopSlot(kSlot); st = STOPPING; pendingIdx = -1; autoAdvance = false; }
@@ -265,6 +300,7 @@ void Player::key(int c) {
     } else if (c == 'l' || c == 'L') {
         once = !once;
         mx->setLooping(kSlot, !once);       // takes effect where a channel next reaches the end of its text
+        if (pos) pos->seq.setLooping(!once);
     } else if (c == 'h' || c == 'H') {
         showHelp = !showHelp;
     } else if (c == kKeyUp) {
@@ -306,6 +342,7 @@ void Player::renderBlock() {
     }
     lo[winPos] = bl; hi[winPos] = bh;
     winPos = (winPos + 1) % kWin;
+    if (st == PLAYING || st == STOPPING) updatePosition();
 
     if ((st == PLAYING || st == STOPPING) && !anyChannelActive()) {
         // Every channel has stopped: the music is over (it ended by itself, or the fade finished).  Let the last notes die away.
@@ -329,16 +366,27 @@ void Player::renderBlock() {
     }
 }
 
+void Player::updatePosition() {
+    pos->advanceTo(mx->sequencer(kSlot)->musicTicks);
+    long nominal = pos->ms, p = nominal;
+    if (onceMs >= 0 && nominal > onceMs) {
+        // past the end of the first pass: a looping song is back in its loop, anything else has ended
+        if (timing.loops && timing.loopMs > 0) p = timing.introMs + (nominal - timing.introMs - 1) % timing.loopMs + 1;
+        else p = onceMs;
+        if (p > onceMs) p = onceMs;
+    }
+    posMs = p;
+}
+
 void Player::afterTail() {
     st = IDLE;
     if (pendingIdx >= 0) {
         int t = pendingIdx;
         pendingIdx = -1;
-        startFrom(t, pendingDir, false);
+        startFrom(t, pendingDir);
     } else if (autoAdvance) {
-        autoAdvance = false;
-        if (cur + 1 < (int)files.size()) startFrom(cur + 1, +1, true);
-        else { say("end of the playlist."); allDone = true; }
+        autoAdvance = false;                                    // the music ended by itself: the next file, and after the last one the first
+        startFrom((cur + 1) % (int)files.size(), +1);
     }
 }
 
@@ -386,7 +434,7 @@ std::string Player::statusLine(int width) const {
     std::string chans;
     for (int i = 0; i < nChannels(); i++)
         chans += ((mute >> i) & 1) ? '.' : s->ch[i].active() ? kChannelLetters[i] : '-';
-    std::string time = mmss(delivered * 1000 / opt.rate) + " / " + (onceMs >= 0 ? mmss(onceMs) : "?:??");
+    std::string time = mmss(posMs) + " / " + (onceMs >= 0 ? mmss(onceMs) : "?:??");
     char b[96];
     snprintf(b, sizeof b, "%-7s  %s  %s  vol %d  tempo %d  ", shownState(), time.c_str(), once ? "once" : "loop", vol, mx->tempo(kSlot));
     std::string line = b + chans;

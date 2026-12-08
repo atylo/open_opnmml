@@ -39,6 +39,7 @@ public:
         int  rate = 44100;      // sample rate of the sound (the game uses 44100)
     };
     explicit Player(const Options& o);
+    ~Player();
 
     // ---- the playlist ---------------------------------------------------------------------------------------------------------------------
     // Add a file, or every .mus file of a folder and of all the folders below it.  In a folder the files come first (sorted by name), then the
@@ -61,9 +62,9 @@ public:
     // Ordinary keys are given as their character code.  The arrow keys have no character: the front end gives the kKey... codes.
     static const int kKeyLeft = 1000, kKeyRight = 1001, kKeyUp = 1002, kKeyDown = 1003;
     void key(int ch);
+    // The player only ends when asked (q, Esc, Ctrl-C).  The list goes round: after the last file comes the first, also when the last one
+    // ends by itself, and Left on the first file goes to the last.
     bool wantsQuit() const { return quitting; }
-    // True when the player has nothing more to do: the last track ended by itself.  (Stopping with `s` does not count: space plays again.)
-    bool finishedPlaylist() const { return allDone; }
 
     // ---- audio ----------------------------------------------------------------------------------------------------------------------------
     // Write exactly `frames` stereo frames (interleaved L,R).  Silence while paused or stopped.
@@ -80,7 +81,7 @@ public:
     std::vector<std::string> screenLines(int width = 79) const;
     // One line of at most width-1 characters: state, time / length, loop or once, volume, tempo, channels (A..K), and a hint for the help key.
     std::string statusLine(int width = 79) const;
-    // Lines that have to stay on the screen as they are: errors, warnings, the end of the playlist.  (Everything else is in screenLines.)
+    // Lines that have to stay on the screen as they are: errors and warnings.  (Everything else is in screenLines.)
     std::vector<std::string> takeMessages();
     bool helpShown() const { return showHelp; }
 
@@ -93,13 +94,20 @@ public:
     int   volume() const { return vol; }             // master volume as the engine takes it: every +27 halves the level; 32 is the game's value
     unsigned muteMask() const { return mute; }       // bit n set = channel n (A = 0) is switched off
     int64_t framesDelivered() const { return delivered; }   // frames of the current track handed out so far (64 bits: a long is only 32 bits on Windows)
+    // Where the music is, in milliseconds of the song at ITS OWN tempo (what the clock shows).  It is not the time that has passed: it stands still
+    // while paused, goes slower when you slow the tempo down, and in a looping song it goes back into the loop when the pass is over, so it never
+    // goes beyond the length of one pass (lengthMs()).
+    long positionMs() const { return posMs; }
+    long lengthMs() const { return onceMs; }         // length of one pass at the song's own tempo, -1 = unknown
     const Mixer* mixer() const { return mx.get(); }
     static const int kBlock = 128;                   // engine block, in frames
 
 private:
+    void sayWarnings(const Song& song, const std::string& path);
     bool readTrack(int idx, std::string& text);      // text of a file, or false (message queued)
     bool loadTrack(int idx);                         // build a fresh engine for track idx and start it
-    void startFrom(int idx, int dir, bool automatic);// load idx; when it cannot be played try the next ones in direction dir
+    void startFrom(int idx, int dir);                // load idx; when it cannot be played try the next ones in direction dir (round the list)
+    void updatePosition();
     void goTo(int idx);                              // fade out (or switch at once when nothing sounds), then play track idx
     void renderBlock();
     void afterTail();
@@ -116,7 +124,7 @@ private:
 
     std::unique_ptr<Mixer> mx;
     State st = IDLE;
-    bool isPaused = false, quitting = false, allDone = false;
+    bool isPaused = false, quitting = false;
     bool autoAdvance = false;            // the music ended by itself (not by a key): go on to the next file after the tail
     int  cur = -1, pendingIdx = -1;      // pendingIdx: a track to start when the fade has finished
     int  pendingDir = 1;
@@ -126,6 +134,10 @@ private:
     std::string deviceName, titleText, infoText;
     bool showHelp = false;
     long onceMs = -1;                    // length of one pass in ms, -1 = unknown
+    SongTiming timing;                   // what measureSong found (valid when onceMs >= 0)
+    long posMs = 0;                      // see positionMs()
+    struct Position;                     // a silent copy of the sequencer that follows the music at the song's own tempo
+    std::unique_ptr<Position> pos;
     int64_t delivered = 0;
 
     // the block that is being handed out, and what is needed to see when the sound has died away

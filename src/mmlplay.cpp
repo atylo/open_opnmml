@@ -229,7 +229,9 @@ int main(int argc, char** argv) {
     if (!cli::readFile(inPath, text)) return 1;
     static Song song;
     Song::defaultTotalOffset = (int)totalOffset;
-    if (!compile(text.c_str(), song)) {
+    bool compiled = compile(text.c_str(), song);
+    int nWarnings = cli::printWarnings(song, inPath);       // what the compiler ignored without a word (stderr; nothing when there is nothing to say)
+    if (!compiled) {
         fprintf(stderr, "%s\n", song.describeError(inPath).c_str());
         return 1;
     }
@@ -445,6 +447,7 @@ int main(int argc, char** argv) {
         static const int chipMode[] = {0, 4, 5};
         printf("  debug   : chip mode %d, mute 0x%lX, fm-gain %ld, total-offset %ld%s, timer phase %ld, noise seed %ld%s, block %ld frames\n",
                chipMode[device - 4], mute, fmGain, totalOffset, (int)totalOffset == 8 ? " (default)" : "", timerPhase, noiseSeed, seedGiven ? "" : " (default)", blockFrames);
+        if (nWarnings == 0) printf("  debug   : compiler warnings: none\n"); else printf("  debug   : compiler warnings: %d (listed above)\n", nWarnings);
         size_t codeBytes = 0;
         for (int c = 0; c < 11; c++) codeBytes += song.ch[c].code.size();
         printf("  debug   : %lu bytes of compiled code; channels with music:", (unsigned long)codeBytes);

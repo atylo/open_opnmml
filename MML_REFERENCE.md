@@ -42,6 +42,25 @@ for exactly four kinds of things and **silently ignores everything else**:
 Anything else - prose, a lowercase letter at the start of a line, an indented channel line - is ignored **without any
 message**.  A channel line that starts in column 2 or with a lowercase letter is therefore simply lost. **[tested]**
 
+**Warnings (not in the original).**  The port says what the scanner passes over, and what it accepts in a way that loses something: `mmldump`, `mmltrace`, `mmlplay` and
+`mmlplayer` print one line per problem, `file:line:column: warning: text` (on stderr; `mmlplayer` shows them above its three lines when the file starts), like a compiler.  They are
+always on: there is no switch (redirect stderr to hide them), and no output means nothing was ignored.  A warning never changes what is compiled and never makes a file fail.  It
+reports (one warning per line, at most 100):
+
+| What | Example |
+|---|---|
+| text that is none of the four things above: prose, a lowercase or indented channel line, a channel letter after K, a stray `}`, text after the end of a definition or after the closing quote of a title | `  B cdef` / `a cdef` / `L cdef` |
+| a line that starts with a single `/` (a comment needs `//` or `/*`) | `/ AR DR SR RR` |
+| an unknown directive (the scanner just goes on), or a `#` with no name | `#titel "x"` |
+| text after the value of `#machine`, `#octave` or `#total_offset` (the rest of the line is skipped; a `//` or `/* */` comment there is fine) | `#total_offset 2 dB` |
+| an `@` that is not followed by a tone number or `e` and an envelope number | `@ q` |
+| a `#title` that is not in double quotes: the scanner takes the first character for the opening quote, so `#title Gate` gives the title `ate`; a title without its closing quote runs to the end of the line and keeps the line end character in it; a letter right behind the name (`#titles "x"`) is read as `#title` and that letter as the opening quote | `#title Gate` |
+| the end of the text in the middle of something: a last channel line without a newline, a definition never closed with `}`, a comment never closed with `*/` | `B cdef`<EOF> |
+| a UTF-8 byte order mark at the start of the file (the three invisible bytes make a channel line on the first line vanish) | |
+
+Two of the shipped files have such a line: the tone table header in `bgm08_fm3.mus` and `bgm08_opn.mus` begins with a single `/` (a harmless label).
+Inside a channel line nothing is ignored silently: an unknown character is the error "Unknown command".
+
 ### Comments
 
 * `// ...` runs to the end of the line.
@@ -479,7 +498,7 @@ These behaviours are in the original; real `.mus` files were written against the
 4. Writing OPN register `27` with `y` has no effect. **[code]**
 5. A file played on the wrong chip plays whatever the chip and channel number imply (the port warns).
 6. In the X1 dialect the tone's DT2 value is stored in the AMS byte and the 11th value is dropped. **[tested]**
-7. Lowercase or indented channel lines, and a final line without a newline, are silently ignored. **[tested]**
+7. Lowercase or indented channel lines, and a final line without a newline, are silently ignored. **[tested]**  (The port reports them as warnings.)
 8. Starting a song number that was never loaded plays the first song of the slot.
 9. On the X1 chip, FM channels D-H (not A-C) go to volume 0 at key-off like PSG voices, which shortens their release.  **[code]**
 10. An envelope that is selected with `EA` but was never defined reads whatever memory follows the envelope table: the effect

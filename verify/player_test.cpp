@@ -325,7 +325,7 @@ int main(int argc, char** argv) {
         CHECK(same(got, ref, 0, whole) == whole, "stop: identical to the engine with stopSlot at the same frame (fade and tail)");
         CHECK(allZero(got, whole), "the block that ended the tail is silent");
         CHECK(allZero(pullN(*p, 5000, {5000})), "idle: silence");
-        CHECK(!p->finishedPlaylist(), "a stop is not the end of the playlist");
+        CHECK(!p->wantsQuit(), "a stop does not quit the player");
         CHECK(p->statusLine().compare(0, 7, "stopped") == 0 && p->statusLine().find("--.-") == std::string::npos, "status line says stopped");
         p->key(' ');
         CHECK(p->state() == Player::PLAYING && p->framesDelivered() == 0 && p->index() == 0, "space after a stop plays the file again from the start");
@@ -372,35 +372,56 @@ int main(int argc, char** argv) {
     }
 
     // -----------------------------------------------------------------------------------------------------------------------------------
-    section("8. the end of a song: loop for ever, or once");
+    section("7b. the list goes round: Left on the first file, Right on the last, the last song ending by itself");
+    {
+        const std::string f19 = root + "/bgm/bgm19_fm3.mus";        // 0.5 s of silence: ends at once (the last file of the real playlist is like it)
+        auto p = makePlayer({f1, f19});
+        pullBlocks(*p, 10);
+        p->key(Player::kKeyLeft);
+        int i = 0;
+        while (i++ < 4000 && p->index() == 0) pullBlocks(*p, 1);
+        CHECK(p->index() == 1 && !p->wantsQuit(), "Left on the first file goes to the last one");
+        i = 0;
+        while (i++ < 4000 && p->index() == 1) pullBlocks(*p, 1);
+        CHECK(p->index() == 0 && p->state() == Player::PLAYING && !p->wantsQuit(), "the last file ends by itself: the first one follows, the player does not quit");
+        auto q = makePlayer({f2, f1});
+        pullBlocks(*q, 10); q->key(Player::kKeyRight);
+        i = 0; while (i++ < 4000 && q->index() == 0) pullBlocks(*q, 1);
+        pullBlocks(*q, 10); q->key(Player::kKeyRight);
+        i = 0; while (i++ < 4000 && q->index() == 1) pullBlocks(*q, 1);
+        CHECK(q->index() == 0 && q->state() == Player::PLAYING && !q->wantsQuit(), "Right on the last file goes to the first one");
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------------------------
+    section("8. the end of a song: loop for ever, or once; the list goes round and the player never quits by itself");
     {
         auto p = makePlayer({s2});
-        long frames = 0;
-        for (int i = 0; i < 30 * RATE / B; i++) { pullBlocks(*p, 1); frames += B; }
-        CHECK(p->state() == Player::PLAYING && p->index() == 0 && !p->finishedPlaylist(), "a song with a loop point plays for ever (30 s)");
+        for (int i = 0; i < 30 * RATE / B; i++) pullBlocks(*p, 1);
+        CHECK(p->state() == Player::PLAYING && p->index() == 0 && !p->wantsQuit(), "a song with a loop point plays for ever (30 s)");
 
+        // --once: short.mus (ends by itself), looping.mus (has a loop point, but plays once), short.mus - and then the first again
         auto q = makePlayer({s1, s2, s1}, true);
-        std::vector<int> when(3, -1);
-        long t = 0;
-        for (int i = 0; i < 60 * RATE / B && !q->finishedPlaylist(); i++) {
+        std::vector<int> seen(1, 0);
+        long t = 0, firstSwitch = -1;
+        for (int i = 0; i < 40 * RATE / B && seen.size() < 5; i++) {
             pullBlocks(*q, 1); t++;
-            if (q->index() >= 1 && when[1] < 0) when[1] = (int)t;
-            if (q->index() >= 2 && when[2] < 0) when[2] = (int)t;
+            if (q->index() != seen.back()) { seen.push_back(q->index()); if (firstSwitch < 0) firstSwitch = t; }
         }
-        CHECK(when[1] > 0 && when[2] > when[1], "--once: every song ends, the next one starts");
-        CHECK(when[1] * B > RATE / 2 && when[1] * B < 6 * RATE, "the first song (0.513 s) ends after 0.5 s and a short tail");
-        CHECK(q->finishedPlaylist(), "--once: the end of the last song ends the playlist");
-        CHECK(hasMessage(q->takeMessages(), "end of the playlist"), "message at the end of the playlist");
+        CHECK(seen.size() >= 5 && seen[1] == 1 && seen[2] == 2 && seen[3] == 0 && seen[4] == 1,
+              "--once: every song ends and the next starts; after the last one comes the first again (the list goes round)");
+        CHECK(firstSwitch * B > RATE / 2 && firstSwitch * B < 6 * RATE, "the first song (0.513 s) ends after 0.5 s and a short tail");
+        CHECK(!q->wantsQuit() && !hasMessage(q->takeMessages(), "end of the playlist"), "the player does not quit by itself at the end of the list");
 
         auto r = makePlayer({s1, s2});                     // loop mode: a song WITHOUT a loop point still ends by itself
         for (int i = 0; i < 6 * RATE / B && r->index() == 0; i++) pullBlocks(*r, 1);
         CHECK(r->index() == 1, "loop mode: a song without a loop point ends and the next file follows");
         for (int i = 0; i < 20 * RATE / B; i++) pullBlocks(*r, 1);
-        CHECK(r->index() == 1 && !r->finishedPlaylist(), "and the last one, with a loop point, plays on");
+        CHECK(r->index() == 1 && r->framesDelivered() > 20L * RATE, "and the last one, with a loop point, plays on for ever");
 
-        auto s = makePlayer({s1});
-        for (int i = 0; i < 6 * RATE / B && !s->finishedPlaylist(); i++) pullBlocks(*s, 1);
-        CHECK(s->finishedPlaylist(), "a single song that ends by itself ends the playlist");
+        auto s = makePlayer({s1});                         // a list of one: the song that ends by itself starts again
+        int restarts = 0; int64_t last = 0;
+        for (int i = 0; i < 8 * RATE / B; i++) { pullBlocks(*s, 1); int64_t d = s->framesDelivered(); if (d < last) restarts++; last = d; }
+        CHECK(restarts >= 2 && s->state() == Player::PLAYING && !s->wantsQuit(), "a single song that ends by itself starts again from the beginning");
 
         auto u = makePlayer({s1, s2});                     // a key pressed during the natural tail wins over the automatic advance
         for (int i = 0; i < 6 * RATE / B && u->state() != Player::TAIL; i++) pullBlocks(*u, 1);
@@ -413,8 +434,12 @@ int main(int argc, char** argv) {
 
         // a file that cannot be played is skipped on the way
         auto v = makePlayer({s1, bad, s1}, true);
-        for (int i = 0; i < 20 * RATE / B && v->index() < 2 && !v->finishedPlaylist(); i++) pullBlocks(*v, 1);
+        for (int i = 0; i < 20 * RATE / B && v->index() < 2; i++) pullBlocks(*v, 1);
         CHECK(v->index() == 2, "an automatic advance skips a file that cannot be played");
+        auto v2 = makePlayer({s1, bad}, true);               // the bad file is the last one: the search for a file that can be played goes round the end of the list
+        int again = 0; int64_t lastD = 0;
+        for (int i = 0; i < 8 * RATE / B; i++) { pullBlocks(*v2, 1); int64_t d = v2->framesDelivered(); if (d < lastD) again++; lastD = d; }
+        CHECK(again >= 2 && v2->index() == 0 && !v2->wantsQuit(), "a bad file at the end of the list is skipped and the first file follows");
     }
 
     // -----------------------------------------------------------------------------------------------------------------------------------
@@ -427,10 +452,14 @@ int main(int argc, char** argv) {
         p->key('l');
         CHECK(p->playOnce() && p->statusLine().find("  once  ") != std::string::npos, "l switches to once, and the status line says so");
         int n = 0;
-        while (p->state() != Player::IDLE && n < 3000) { Pcm b = pullBlocks(*p, 1); got.insert(got.end(), b.begin(), b.end()); n++; }
-        CHECK(p->state() == Player::IDLE && p->finishedPlaylist(), "once: the song ends after the pass that was running (and with it the one-file playlist)");
+        for (;;) {                                          // until the song has ended and the one-file list has started it again
+            int64_t before = p->framesDelivered();
+            Pcm b = pullBlocks(*p, 1); got.insert(got.end(), b.begin(), b.end()); n++;
+            if (p->framesDelivered() < before + B || n >= 3000) break;
+        }
+        CHECK(n < 3000 && p->index() == 0 && p->playOnce(), "once: the song ends after the pass that was running (and the list of one starts it again)");
         Ref r(t_s2); Pcm ref; r.blocks(ref, 431); r.m->setLooping(3, false); r.blocks(ref, n);
-        size_t whole = got.size() - (size_t)B * 2;
+        size_t whole = got.size() - (size_t)B * 2;          // the last block is already the first one of the new start
         CHECK(same(got, ref, 0, whole) == whole, "identical to the engine switched to once at the same frame");
         CHECK(n > 0 && n * B < 5 * RATE, "and it ends soon: at the end of the running pass, plus the short tail");
 
@@ -441,7 +470,7 @@ int main(int argc, char** argv) {
         gq.insert(gq.end(), g2.begin(), g2.end());
         Pcm g3 = pullBlocks(*q, 3000); gq.insert(gq.end(), g3.begin(), g3.end());
         for (int i = 0; i < 20 * RATE / B; i++) pullBlocks(*q, 1);
-        CHECK(q->state() == Player::PLAYING && !q->finishedPlaylist(), "switched back to loop in time: it plays on for ever");
+        CHECK(q->state() == Player::PLAYING && q->framesDelivered() > 20L * RATE, "switched back to loop in time: it plays on for ever");
         Ref r2(t_s2); Pcm ref2; r2.blocks(ref2, 431 + 10 + 3000);
         CHECK(same(gq, ref2) == ref2.size(), "switching there and back does not change the sound");
 
@@ -451,10 +480,75 @@ int main(int argc, char** argv) {
         pp.key('l');
         CHECK(!pp.playOnce(), "and l switches it to loop");
 
-        auto w = makePlayer({s1, s2});                     // the mode stays for the next file: s2 has a loop point but now plays once
+        auto w = makePlayer({s1, s2});                     // the mode stays for the next file: s2 has a loop point but now plays once, then the list goes round
         w->key('l');
-        for (int i = 0; i < 30 * RATE / B && !w->finishedPlaylist(); i++) pullBlocks(*w, 1);
-        CHECK(w->finishedPlaylist() && w->index() == 1, "the chosen mode stays for the next file");
+        bool reached1 = false, backTo0 = false;
+        for (int i = 0; i < 30 * RATE / B && !backTo0; i++) { pullBlocks(*w, 1); if (w->index() == 1) reached1 = true; else if (reached1) backTo0 = true; }
+        CHECK(reached1 && backTo0, "the chosen mode stays for the next file (and the list goes round after it)");
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------------------------
+    section("8c. the clock is the position in the song at its own tempo, not the time that has passed");
+    {
+        const std::string steady = tmp + "/steady.mus", loopy = tmp + "/loopy.mus";
+        writeText(steady, "A t120 o4 l4 [cdef]100\r\n");            // 200 s at 120 beats per minute, no loop point
+        writeText(loopy, "A t120 o4 l4 cdef L gabc\r\n");           // 2 s, then a loop of 2 s that repeats for ever: one pass is 4 s
+        auto ts = [](int bpm) { return (int)(((uint32_t)bpm * 49152u) / 60 / 1000); };       // the engine's timer step for a tempo: how fast the music runs
+        auto near = [](long a, long b, long tol) { return a >= b - tol && a <= b + tol; };
+        char what[160];
+
+        auto p = makePlayer({steady}); p->takeMessages();
+        pullN(*p, 3 * RATE, {4410});
+        CHECK(near(p->positionMs(), 3000, 25), "at the song's own tempo the position is the time that has passed");
+        for (int i = 0; i < 6; i++) p->key('[');
+        CHECK(p->mixer()->tempo(3) == 90, "six presses of [ : 120 -> 90");
+        long before = p->positionMs();
+        pullN(*p, 8 * RATE, {4410});
+        long expected = before + (long)(8000.0 * ts(90) / ts(120));
+        snprintf(what, sizeof what, "slower tempo: the clock goes slower (position %ld ms, expected %ld, the time that has passed would give %ld)", p->positionMs(), expected, before + 8000);
+        CHECK(near(p->positionMs(), expected, 40) && p->positionMs() < before + 7000, what);
+        CHECK(p->statusLine().find(mmss(expected) + " / 3:20") != std::string::npos, "and the status line shows that position and the length of the whole song");
+        long frozen = p->positionMs();
+        p->key(' ');
+        pullN(*p, 3 * RATE, {4410});
+        CHECK(p->positionMs() == frozen, "paused: the clock stands still");
+        p->key(' ');
+        for (int i = 0; i < 12; i++) p->key(']');
+        CHECK(p->mixer()->tempo(3) == 150, "twelve presses of ] : 90 -> 150");
+        before = p->positionMs();
+        pullN(*p, 4 * RATE, {4410});
+        expected = before + (long)(4000.0 * ts(150) / ts(120));
+        snprintf(what, sizeof what, "faster tempo: the clock goes faster (position %ld ms, expected %ld)", p->positionMs(), expected);
+        CHECK(near(p->positionMs(), expected, 40) && p->positionMs() > before + 4500, what);
+
+        // a song with a loop: the clock counts to the length of one pass and goes back into the loop
+        Song song; compile(readText(loopy).c_str(), song); SongTiming tm; measureSong(song, 0, tm);
+        CHECK(tm.onceMs > 3900 && tm.onceMs < 4100 && tm.loops, "the test song: one pass is 4 s, with a loop");
+        auto q = makePlayer({loopy}); q->takeMessages();
+        bool ok = true;
+        long maxPos = 0;
+        for (int sec = 1; sec <= 9; sec++) {
+            pullN(*q, RATE, {4410});
+            long pos = q->positionMs();
+            if (pos > tm.onceMs || pos < 0) ok = false;
+            if (pos > maxPos) maxPos = pos;
+        }
+        CHECK(ok && q->lengthMs() == tm.onceMs, "in loop mode the position never goes beyond the length of one pass");
+        long wrapped = tm.introMs + (9000 - tm.introMs - 1) % tm.loopMs + 1;
+        snprintf(what, sizeof what, "after 9 s of a 4 s song with a 2 s loop the position is back inside the loop (%ld ms, expected %ld)", q->positionMs(), wrapped);
+        CHECK(near(q->positionMs(), wrapped, 30), what);
+        CHECK(q->statusLine().find(mmss(wrapped) + " / " + mmss(tm.onceMs)) != std::string::npos, "and the status line shows it, with the length of one pass");
+        q->key('l');                                       // once: the pass that is running is played to its end, the clock stops at the length
+        long top = 0;
+        for (;;) {
+            int64_t d0 = q->framesDelivered();
+            pullN(*q, 441, {441});
+            if (q->framesDelivered() < d0 + 441 || d0 > 20L * RATE) break;
+            long pos = q->positionMs();
+            if (pos > tm.onceMs) ok = false;
+            if (pos > top) top = pos;
+        }
+        CHECK(ok && near(top, tm.onceMs, 30), "once: the clock goes on to the length of the song and not beyond it");
     }
 
     // -----------------------------------------------------------------------------------------------------------------------------------
@@ -544,6 +638,23 @@ int main(int argc, char** argv) {
         auto z2 = makePlayer({mz}); std::vector<std::string> mm = z2->takeMessages();
         CHECK(z2->screenLines()[1] == "mz.mus   MZ" && hasMessage(mm, "no FM sound") && hasMessage(mm, "channel(s) A"),
               "#machine mz: MZ chip, and a warning that the FM channel A is silent (a message that stays on the screen)");
+        // what the compiler ignores in a file is said as messages when the file starts (always: there is no switch)
+        const std::string warnFile = tmp + "/warn.mus";
+        writeText(warnFile, "A\tcdef\r\nsome prose\r\n  B\tcdef\r\n");
+        {
+            auto pw = makePlayer({warnFile});
+            Lines wm = pw->takeMessages();
+            CHECK(wm.size() == 2 && hasMessage(wm, "warn.mus:2:1: warning:") && hasMessage(wm, "warn.mus:3:3: warning:"), "an ignored line is said as file:line:column: warning: text, one message per line");
+            CHECK(pw->state() == Player::PLAYING && pw->screenLines().size() == 3, "and the file plays as before");
+            writeText(warnFile, "prose first\r\nA\tz\r\n");                        // a warning and then an error
+            Player::Options o2; Player pe(o2); pe.addPath(warnFile); pe.begin();
+            Lines em = pe.takeMessages();
+            CHECK(em.size() >= 2 && em[0].find("warning:") != std::string::npos && em[1].find("error:") != std::string::npos, "a file with an error: the warning comes first, then the error");
+            writeText(warnFile, "A\tcdef\r\nB\tefg\r\n");
+            auto pc = makePlayer({warnFile});
+            CHECK(pc->takeMessages().empty(), "a clean file: no message");
+        }
+        remove(warnFile.c_str());
         auto q2 = makePlayer({f1}); q2->takeMessages();
         CHECK(!q2->helpShown() && q2->screenLines().size() == 3, "the help is not shown at first: three lines");
         q2->key('?');
@@ -596,19 +707,17 @@ int main(int argc, char** argv) {
         pullBlocks(*x, 10);
         CHECK(x->statusLine().find("  ABCDEFGHIJK  ") != std::string::npos, "X1: all eleven channels, A to K");
         // the clock must not go wrong after 48 seconds (frames * 1000 does not fit in a 32-bit number; a long is 32 bits on Windows)
-        auto c = makePlayer({s2});
+        auto c = makePlayer({tmp + "/steady.mus"});         // 200 s without a loop point: the position cannot go back
         c->takeMessages();
         CHECK(sizeof(c->framesDelivered()) == 8, "the frame counter is 64 bits");
-        long long total = 0;
         std::string at49, at61;
         for (int sec = 1; sec <= 61; sec++) {
             pullN(*c, RATE, {4410});
-            total += RATE;
-            if (sec == 49) at49 = c->statusLine();
-            if (sec == 61) at61 = c->statusLine();
+            if (sec == 49) { pullN(*c, RATE / 2, {4410}); at49 = c->statusLine(); }       // half a second past the mark: the position lags the time by up to one tick (10 ms)
+            if (sec == 61) { pullN(*c, RATE / 2, {4410}); at61 = c->statusLine(); }
         }
-        CHECK(at49.find("0:49 / ") != std::string::npos, "after 49 seconds the clock says 0:49 (not a negative number)");
-        CHECK(at61.find("1:01 / ") != std::string::npos && at61.find(":-") == std::string::npos, "after 61 seconds it says 1:01");
+        CHECK(at49.find("0:49 / 3:20") != std::string::npos, "after 49.5 seconds the clock says 0:49 (not a negative number)");
+        CHECK(at61.find("1:01 / 3:20") != std::string::npos && at61.find(":-") == std::string::npos, "after 61.5 seconds it says 1:01");
     }
 
     // -----------------------------------------------------------------------------------------------------------------------------------
@@ -627,7 +736,8 @@ int main(int argc, char** argv) {
             p->pull(out.data(), n);
             frames += n;
             ok = p->index() >= 0 && p->index() < 6 && p->volume() >= -200 && p->volume() <= 512 && p->state() >= Player::IDLE && p->state() <= Player::TAIL
-                 && p->mixer() && p->mixer()->tempo(3) >= 1 && p->statusLine().size() <= 78;
+                 && p->mixer() && p->mixer()->tempo(3) >= 1 && p->statusLine().size() <= 78
+                 && p->positionMs() >= 0 && (p->lengthMs() < 0 || p->positionMs() <= p->lengthMs());
             p->takeMessages();
         }
         CHECK(ok, "state stays sane");
@@ -765,6 +875,7 @@ int main(int argc, char** argv) {
 
     // clean up
     remove(s1.c_str()); remove(s2.c_str()); remove(bad.c_str()); remove(mz.c_str());
+    remove((tmp + "/steady.mus").c_str()); remove((tmp + "/loopy.mus").c_str());
     RMDIR(tmp.c_str());
 
     printf("\n%d checks, %d failed\n", checks, fails);

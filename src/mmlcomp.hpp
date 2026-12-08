@@ -68,6 +68,12 @@ struct Channel {              // compile state (156-byte record at this+16740+15
     }
 };
 
+// Something the compiler passed over WITHOUT saying so (NOT in the original, which ignores it silently): see Song::warnings.
+struct Warning {
+    int line = 0, column = 0;    // 1-based; column 0 = unknown
+    std::string message;
+};
+
 // One song number (0..63) inside a slot: where each channel's code starts in Channel::code, and the title.
 struct SongEntry {
     int start[11] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};   // dword 67 + 11*num + ch of the slot object (0 = never compiled)
@@ -95,6 +101,15 @@ struct Song {
     int         errorLine = 0, errorColumn = 0;
     std::string errorMessage;   // the English message alone
     std::string error;          // message with its position, e.g. "line 12, column 5: Volume out of range (valid 0-15)."
+    // What the scanner ignored without a word: prose, an indented or lowercase channel line, an unknown #directive, text after a directive's
+    // value, a last channel line without its newline, ... (the list is in MML_REFERENCE.md, section 1).  Filled by every compile - also by one
+    // that fails - and describing the LAST compile only.  It has no influence whatsoever on the result of the compilation.  At most kMaxWarnings
+    // are kept (one per line); `warningsDropped` counts the ones that did not fit.
+    static const int kMaxWarnings = 100;
+    std::vector<Warning> warnings;
+    int warningsDropped = 0;
+    // Compiler-style one-liner:  "file:12:5: warning: message"
+    std::string describeWarning(const char* file, const Warning& w) const;
     // Title of song `num` (clamped to 0..63 like the DLL).
     const std::string& titleOf(int num) const { return songs[num < 0 ? 0 : num > 63 ? 63 : num].title; }
     // Forget every song, tone, envelope and all code (sub_1001DA20, what OPNSetDevice does to every slot).

@@ -137,6 +137,54 @@ struct Comp {
         S.error = buf;
     }
 
+    // ---- warnings (NOT in the original): what the top-level scanner passes over without a word.  They only read; nothing here changes what is compiled. ----
+    int lastWarnLine = 0;
+    void warn(int line, int column, const std::string& text, bool force = false) {
+        if (!force && line == lastWarnLine) return;            // one warning per line is enough
+        lastWarnLine = line;
+        if ((int)S.warnings.size() >= Song::kMaxWarnings) { S.warningsDropped++; return; }
+        Warning w; w.line = line; w.column = column; w.message = text;
+        S.warnings.push_back(w);
+    }
+    static bool isBlank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+    // a short printable piece of the text at p (to the end of the line), for a message
+    static std::string excerpt(const char* p, size_t max = 30) {
+        std::string r;
+        size_t n = 0;
+        while (p[n] != 0 && p[n] != '\n' && p[n] != '\r') n++;
+        size_t shown = n < max ? n : max;
+        for (size_t i = 0; i < shown; i++) { unsigned char ch = (unsigned char)p[i]; r += (ch >= 32 && ch < 127) ? (char)ch : (ch == '\t' ? ' ' : '?'); }
+        while (!r.empty() && r.back() == ' ') r.pop_back();
+        if (n > max) r += "...";
+        return r;
+    }
+    // text ignored at the start of a line or after something complete (state 0 of the scanner).  p points at the first ignored character.
+    void ignoredText(const char* p, int line, int column, const char* lineBegin) {
+        bool blankBefore = true;
+        for (const char* q = lineBegin; q < p; ++q) if (*q != ' ' && *q != '\t') blankBefore = false;
+        if (*p == '/') {                                                // (the scanner has already dealt with // and /*)
+            warn(line, column, "A single '/' does not start a comment (a comment is // or /* ... */): this line is ignored. Text: \"" + excerpt(p) + "\"");
+            return;
+        }
+        bool letter = (*p >= 'A' && *p <= 'K') || (*p >= 'a' && *p <= 'k');
+        if (letter && blankBefore && (p[1] == ' ' || p[1] == '\t')) {
+            warn(line, column, "This line looks like a channel line but is ignored: a channel line must start with a CAPITAL channel letter (A-K) in the FIRST column.");
+            return;
+        }
+        std::string m = "This line is ignored: it is not a directive (#...), a definition (@...), a channel line (a capital letter A-K in the first column, then a space or tab) or a comment (// or /*).";
+        if (blankBefore && p > lineBegin) m += " (To continue a channel on a new line, start the line with its channel letter again.)";
+        m += " Text: \"" + excerpt(p) + "\"";
+        warn(line, column, m);
+    }
+    // what follows the value of a directive on its line is skipped by the scanner: say so unless it is empty or a comment
+    void extraText(const char* rest, const char* base, int baseCol, const char* directive, int line) {
+        const char* q = rest;
+        while (*q == ' ' || *q == '\t') ++q;
+        if (*q == 0 || *q == '\n' || *q == '\r') return;
+        if (q[0] == '/' && (q[1] == '/' || q[1] == '*')) return;
+        warn(line, baseCol + (int)(q - base), std::string("Text after the value of #") + directive + " is ignored: \"" + excerpt(q) + "\"");
+    }
+
     // sub_1001C170 : $SHARP{...} / $FLAT{...}
     bool keySig(const char*& p, int line, int& col) {
         const char* sigStart = p;
@@ -451,7 +499,7 @@ struct Comp {
                 put(144); put16(amount);
                 // The original divides here even when the length check above failed (len <= 0), which crashes the whole
                 // plugin with a division by zero.  The file is rejected either way (E_LEN), so skip the division.
-                int rate = (len != 0) ? (amount << 6) / len : 0;
+                int rate = (len != 0) ? (amount * 64) / len : 0;      // (was amount << 6: the same value, without shifting a negative number)
                 if (rate > 0x7FFF || rate < -32767) Str = E_BENDW;
                 put16((int16_t)rate);
                 put16((int16_t)len);
@@ -629,6 +677,10 @@ struct Comp {
         std::string buf;
         int st = 0, prevSt = 0, line = 1, col = 1;
         bool stop = false;
+        const char* lineBegin = text;                       // (warnings only) where the current line starts
+        int chanLine = 0, defLine = 0, defCol = 0, cmtLine = 0, cmtCol = 0;
+        if ((unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+            warn(1, 1, "The file starts with a UTF-8 byte order mark (the invisible bytes EF BB BF). The compiler ignores it, but a channel line on the first line would be lost with it: save the file without a BOM.", true);
         static const struct { const char* name; int state; } DIR[] = {
             {"octave", 6}, {"title", 7}, {"machine", 8}, {"total_offset", 9}, {nullptr, 0}};
         while (*cur != 0 && !stop) {
@@ -637,6 +689,7 @@ struct Comp {
             if (st != 2 && st != 3 && c == '/') {
                 if (*cur == '*' || *cur == '/') {
                     prevSt = st;
+                    if (*cur == '*') { cmtLine = line; cmtCol = col - 1; }
                     st = (*cur == '*') ? 3 : 2;
                     ++cur; ++col;
                     if (*cur == 0) break;
@@ -647,7 +700,9 @@ struct Comp {
             switch (st) {
             case 0:
                 if (c == '#') {
+                    int hashCol = col - 1;
                     skipSp(cur, col);
+                    const char* nameStart = cur;
                     for (int i = 0; DIR[i].name; i++) {
                         if (prefixI(DIR[i].name, cur)) {
                             size_t n = strlen(DIR[i].name);
@@ -658,13 +713,24 @@ struct Comp {
                             break;
                         }
                     }
+                    if (!skipTail) {                   // (warning only) no such directive: the scanner goes on as if nothing had been there
+                        std::string name;
+                        for (const char* q = nameStart; (*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9') || *q == '_'; ++q) name += *q;
+                        if (name.empty()) warn(line, hashCol, "A '#' that is not followed by a directive name is ignored (the directives are #title, #octave, #machine and #total_offset).");
+                        else warn(line, hashCol, "Unknown directive '#" + name + "' is ignored (the directives are #title, #octave, #machine and #total_offset).");
+                    }
                 } else if (c == '@') {
+                    int atCol = col - 1;
                     skipSp(cur, col);
-                    if (*cur == 'e' || *cur == 'E') { buf.assign(1, *cur); st = 5; ++cur; ++col; }
-                    else if (*cur >= '0' && *cur <= '9') { buf.assign(1, *cur); st = 4; ++cur; ++col; }
+                    if (*cur == 'e' || *cur == 'E') { buf.assign(1, *cur); st = 5; ++cur; ++col; defLine = line; defCol = atCol; }
+                    else if (*cur >= '0' && *cur <= '9') { buf.assign(1, *cur); st = 4; ++cur; ++col; defLine = line; defCol = atCol; }
+                    else warn(line, atCol, "This '@' is ignored: it must be followed by a tone number (@1={...}) or by e and an envelope number (@e1={...}).");
                 } else if (col == 2 && c >= 'A' && c <= 'K') {
                     buf.assign(1, c);
                     st = 1;
+                    chanLine = line;
+                } else if (!isBlank(c)) {
+                    ignoredText(cur - 1, line, col - 1, lineBegin);     // (warning only) text that is none of the four things the scanner knows
                 }
                 break;
             case 1:
@@ -685,27 +751,45 @@ struct Comp {
                 if (prefixI("x", cur - 1)) { for (auto& c : S.ch) c.octDir = -1; }
                 else if (prefixI("n", cur - 1)) { for (auto& c : S.ch) c.octDir = 1; }
                 else { fail("#octave expects n (normal) or x (reversed).", line, col - 1); stop = true; }
+                if (!stop) extraText(cur, cur, col, "octave", line);
                 while (*cur != 0 && *cur != '\n') { ++cur; ++col; }
                 c = *cur++; ++col; st = 0;
                 break;
-            case 7:
+            case 7: {
+                // (warnings only) the title belongs in double quotes.  Without them the scanner takes the first character for the opening quote and drops it;
+                // without a closing quote the title runs to the end of the line and keeps the line end character.
+                int titleCol = col - 1;
+                if (c != '"' && c != '\n' && c != '\r' && c != 0) {
+                    if (cur[-2] == ' ' || cur[-2] == '\t')
+                        warn(line, titleCol, std::string("The title is not in double quotes, so its first character is dropped: this gives the title \"") + excerpt(cur) +
+                                             "\" (write #title \"" + c + excerpt(cur) + "\").");
+                    else        // a letter right behind the name (#titles, #titel is another case): the compiler reads #title and takes that letter for the opening quote
+                        warn(line, titleCol, std::string("The letter '") + c + "' follows #title directly (a typo for the directive name?). The compiler reads #title, takes that letter for the opening quote and gives the title \"" + excerpt(cur) + "\".");
+                }
+                const bool quoted = (c == '"');
                 while (*cur != 0 && *cur != '\n' && (c != '"' || *cur != '"')) { S.songs[S.lastNum].title.push_back(*cur++); ++col; }
+                if (quoted && *cur != '"') warn(line, titleCol, "The title has no closing double quote: it runs to the end of the line (and includes the line end character).");
                 c = *cur++; ++col; st = 0;
                 break;
-            case 8:
+            }
+            case 8: {
+                int valueLen = prefixI("x1", cur - 1) ? 2 : prefixI("pc88", cur - 1) ? 4 : prefixI("mz", cur - 1) ? 2 : 0;
                 if (prefixI("x1", cur - 1))        { S.x1Mode = true;  S.machine = M_X1; }
                 else if (prefixI("pc88", cur - 1)) { S.x1Mode = false; S.machine = M_PC88; }
                 else if (prefixI("mz", cur - 1))   { S.x1Mode = false; S.machine = M_MZ; }
                 else { fail("#machine expects pc88, x1 or mz.", line, col - 1); stop = true; }
+                if (!stop) extraText(cur - 1 + valueLen, cur, col, "machine", line);
                 while (*cur != 0 && *cur != '\n') { ++cur; ++col; }
                 c = *cur++; ++col; st = 0;
                 break;
+            }
             case 9: {
                 --cur;
                 int offset = parseInt(cur, col, NONE);
                 if (offset > 100 || offset < -8) {
                     fail("#total_offset expects a whole number from -8 to 100.", line, col - 1); stop = true;
                 }
+                if (!stop) extraText(cur, cur, col - 1, "total_offset", line);   // (the scanner backed cur up by one but not col)
                 S.totalOffset = offset + 8;
                 while (*cur != 0 && *cur != '\n') { ++cur; ++col; }
                 c = *cur++; ++col; st = 0;
@@ -714,9 +798,13 @@ struct Comp {
             default: break;
             }
             (void)skipTail;
-            if (c == '\n') { ++line; col = 1; }
+            if (c == '\n') { ++line; col = 1; lineBegin = cur; }
         }
         if (stop) return false;
+        // (warnings only) the text ended in the middle of something: what is left of it is dropped
+        if (st == 1) warn(chanLine, 1, std::string("The text ends without a newline after this channel ") + buf[0] + " line, so the line is ignored. Add a newline (an empty line) at the end of the file.", true);
+        else if (st == 4 || st == 5) warn(defLine, defCol, "This definition is never closed with '}', so it is ignored.", true);
+        else if (st == 3) warn(cmtLine, cmtCol, "This comment is never closed with '*/': everything after it is ignored.", true);
         return finish();
     }
 };
@@ -730,6 +818,14 @@ std::string Song::describeError(const char* file) const {
     if (errorLine > 0 && errorColumn > 0) snprintf(buf, sizeof buf, "%s:%d:%d: error: %s", file, errorLine, errorColumn, errorMessage.c_str());
     else if (errorLine > 0)               snprintf(buf, sizeof buf, "%s:%d: error: %s", file, errorLine, errorMessage.c_str());
     else                                  snprintf(buf, sizeof buf, "%s: error: %s", file, errorMessage.empty() ? error.c_str() : errorMessage.c_str());
+    return buf;
+}
+
+std::string Song::describeWarning(const char* file, const Warning& w) const {
+    char buf[900];
+    if (w.line > 0 && w.column > 0) snprintf(buf, sizeof buf, "%s:%d:%d: warning: %s", file, w.line, w.column, w.message.c_str());
+    else if (w.line > 0)            snprintf(buf, sizeof buf, "%s:%d: warning: %s", file, w.line, w.message.c_str());
+    else                            snprintf(buf, sizeof buf, "%s: warning: %s", file, w.message.c_str());
     return buf;
 }
 
@@ -748,6 +844,7 @@ bool compile(const char* text, Song& slot, int num) {
     work.totalOffset = Song::defaultTotalOffset;
     work.x1Mode = false; work.machine = M_PC88;
     work.errorLine = work.errorColumn = 0; work.errorMessage.clear(); work.error.clear();
+    work.warnings.clear(); work.warningsDropped = 0;
     for (int i = 0; i < 11; i++) {
         work.songs[num].start[i] = (int)work.ch[i].code.size();
         work.ch[i].resetCompileState();
@@ -757,6 +854,7 @@ bool compile(const char* text, Song& slot, int num) {
     if (ok) { work.loaded[num] = true; slot = std::move(work); return true; }
     slot.errorLine = work.errorLine; slot.errorColumn = work.errorColumn;
     slot.errorMessage = work.errorMessage; slot.error = work.error;
+    slot.warnings = work.warnings; slot.warningsDropped = work.warningsDropped;       // (the warnings found before the error may explain it)
     return false;
 }
 

@@ -101,7 +101,9 @@ int main(int argc, char** argv) {
     std::string text;
     if (!cli::readFile(path, text)) return 1;
     static Song song;
-    if (!compile(text.c_str(), song)) { fprintf(stderr, "%s\n", song.describeError(path).c_str()); return 1; }
+    bool compiled = compile(text.c_str(), song);
+    cli::printWarnings(song, path);               // what the compiler ignored without a word (stderr; nothing when there is nothing to say)
+    if (!compiled) { fprintf(stderr, "%s\n", song.describeError(path).c_str()); return 1; }
 
     TraceChip chip(song.machine);
     chip.hideRepeats = !all;

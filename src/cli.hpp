@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include "mmlcomp.hpp"
 
 namespace cli {
 
@@ -74,6 +75,14 @@ inline bool matchOption(int argc, char** argv, int& i, const char* shortName, co
     if (strcmp(a, shortName) == 0 || strcmp(a, longName) == 0) { value = (i + 1 < argc) ? argv[++i] : nullptr; return true; }
     if (strncmp(a, longName, ll) == 0 && a[ll] == '=') { value = a + ll + 1; return true; }
     return false;
+}
+
+// Print what the compiler ignored without a word (Song::warnings) as "file:line:col: warning: message" lines on stderr.  Nothing is printed
+// when there is nothing to say.  Returns the number of warnings (also those that did not fit in the list).
+inline int printWarnings(const opnmml::Song& song, const char* path) {
+    for (const opnmml::Warning& w : song.warnings) fprintf(stderr, "%s\n", song.describeWarning(path, w).c_str());
+    if (song.warningsDropped > 0) fprintf(stderr, "%s: warning: ... and %d more (only the first %d warnings are listed).\n", path, song.warningsDropped, opnmml::Song::kMaxWarnings);
+    return (int)song.warnings.size() + song.warningsDropped;
 }
 
 }  // namespace cli

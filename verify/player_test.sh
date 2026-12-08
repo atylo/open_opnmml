@@ -59,15 +59,6 @@ mutant() {   # name, sed expression for player.cpp
     $CXX $FLAGS -o obj/player_mut obj/player_mut.o $ENGINE obj/test.o || { missed=$((missed + 1)); return; }
     timeout 300 ./obj/player_mut .. >obj/mut.log 2>&1; report "$1" $? obj/mut.log
 }
-mutant32() { # name, sed expression for player.cpp: only a 32-bit program can see this one
-    [ "$HAVE32" = 1 ] || return
-    total=$((total + 1))
-    sed "$2" ../player.cpp > obj/player_mut.cpp
-    if cmp -s ../player.cpp obj/player_mut.cpp; then echo "  ?? $1: the edit did not apply"; missed=$((missed + 1)); return; fi
-    $CXX $F32 -c obj/player_mut.cpp -o obj32/player_mut.o 2>obj/mut_build.log || { echo "  ?? $1: does not compile"; missed=$((missed + 1)); return; }
-    $CXX $F32 -o obj32/player_mut obj32/player_mut.o obj32/mixer.o obj32/opx4.o obj32/seq.o obj32/mmlcomp.o obj32/songlen.o obj32/test.o || { missed=$((missed + 1)); return; }
-    timeout 300 ./obj32/player_mut .. >obj/mut.log 2>&1; report "$1 (32-bit run)" $? obj/mut.log
-}
 smutant() {  # name, sed expression for screen.hpp
     total=$((total + 1))
     sed "$2" ../screen.hpp > obj/ms/screen.hpp
@@ -85,8 +76,10 @@ mutant "volume step 3 instead of 4"                 's/const int kVolumeStep = 4
 mutant "volume has no lower limit"                  's/vol = std::max(-200, vol - kVolumeStep);/vol = vol - kVolumeStep;/'
 mutant "Up and Down swapped"                        's/} else if (c == kKeyUp) {/} else if (c == kKeyDown) {/'
 mutant "+ still changes the volume"                 's/} else if (c == kKeyUp) {/} else if (c == kKeyUp || c == 43) {/'
-mutant "the clock is calculated in 32 bits"         's/mmss(delivered \* 1000 \/ opt.rate)/mmss((int)delivered * 1000 \/ opt.rate)/'
-mutant32 "the clock is calculated in a long"        's/mmss(delivered \* 1000 \/ opt.rate)/mmss((long)delivered * 1000L \/ opt.rate)/'
+mutant "the clock shows the time that has passed"   's/std::string time = mmss(posMs) + /std::string time = mmss(delivered * 1000 \/ opt.rate) + /'
+mutant "the position does not go back into the loop" 's/if (timing.loops \&\& timing.loopMs > 0) p = /if (false) p = /'
+mutant "the player quits after the last file"       's/startFrom((cur + 1) % (int)files.size(), +1);/if (cur + 1 < (int)files.size()) startFrom(cur + 1, +1); else quitting = true;/'
+mutant "the search for a playable file stops at the end of the list" 's/int i = (((idx + dir \* tries) % n) + n) % n;/int i = idx + dir * tries; if (i < 0 || i >= n) break;/'
 mutant "stop cuts instead of the quick fade"        's/mx->stopSlot(kSlot)/mx->cutSlot(kSlot)/g'
 mutant "a channel cannot be switched on again"      's/mute ^= 1u << ch;/mute |= 1u << ch;/'
 mutant "key 0 is channel 1 instead of 10"           "s/if (c == '0') return 9;/if (c == '0') return 0;/"
@@ -107,6 +100,7 @@ mutant "the help hint is never dropped"             's/if ((int)(line.size() + s
 mutant "the header shows the whole path"            's/infoText = fileName(path) + "   " + deviceName;/infoText = path + "   " + deviceName;/'
 mutant "the header always has a track number"       's/if (files.size() > 1) {/if (true) {/'
 mutant "the title is not shown"                     's/titleText = mx->songTitle(kSlot, 0);/titleText = "";/'
+mutant "the player does not say what the compiler ignored" 's/^    sayWarnings(\*song, path);/    (void)0;/'
 mutant "folder files sorted case-sensitively"       's/return la != lb ? la < lb : a < b;/return a < b;/'
 mutant "sub-folders are not searched"               's/collectFolder(joinPath(dir, n), depth + 1, out, tooDeep);//'
 mutant "no limit to the folder depth"               's/if (depth + 1 > kMaxDepth) { tooDeep = true; continue; }//'

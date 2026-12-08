@@ -28,13 +28,18 @@ static const char* kHelp =
 "OPTIONS\n"
 "  -1, --once   start in 'once' mode: every song plays once and then the next file follows.  Default: 'loop', songs repeat\n"
 "               for ever, like in the game (a song without a loop point still ends by itself and the next file follows).\n"
-"               The l key switches between the two while playing.\n"
+"               The l key switches between the two while playing.  The list goes round: after the last file the first one\n"
+"               follows, and Left on the first file goes to the last.  The player only ends with q.\n"
 "  -h, --help   show this text\n"
+"\n"
+"WARNINGS\n"
+"  When a file has something the compiler ignores without a word (prose, an indented or lowercase channel line, an unknown #directive, a title\n"
+"  without quotes, ...), it is said in a line above the three lines when the file starts: file:line:column: warning: text.\n"
 "\n"
 "THE SCREEN\n"
 "  Three lines that are updated in place: the title, the file name with the machine and the place in the list, and\n"
 "      playing  0:08 / 1:17  loop  vol 32  tempo 76  ---DEF  h = controls\n"
-"  = state, time / length of one pass, loop or once, volume, tempo, and the channels: the letter of a channel that plays,\n"
+"  = state, position in the song / length of one pass, loop or once, volume, tempo, and the channels: the letter of a channel that plays,\n"
 "  '-' for one without music (or finished), '.' for one that you switched off.  The h key shows / hides the list of the keys.\n"
 "\n"
 "KEYS WHILE PLAYING\n"
@@ -90,7 +95,7 @@ int main(int argc, char** argv) {
     opnmml::ScreenBlock screen(term);
     std::vector<std::string> shown;                                  // the lines that are on the screen now
     DWORD lastDraw = 0;
-    // messages (an error, a warning, the end of the playlist) are printed as ordinary lines; the block is drawn again below them
+    // messages (an error, a warning) are printed as ordinary lines; the block is drawn again below them
     auto notices = [&]() {
         std::vector<std::string> m = pl.takeMessages();
         if (m.empty()) return;
@@ -117,7 +122,7 @@ int main(int argc, char** argv) {
         }
         pl.pump(out, out.chunkFrames());
         notices();
-        bool done = pl.wantsQuit() || pl.finishedPlaylist();
+        bool done = pl.wantsQuit();
         std::vector<std::string> lines = pl.screenLines(term.width());
         DWORD now = GetTickCount();
         if (lines != shown && (done || shown.empty() || now - lastDraw >= 40)) {

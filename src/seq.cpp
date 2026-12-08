@@ -416,7 +416,7 @@ void Sequencer::reset() {                                    // sub_1001C4D0
         if (!code.empty()) ch[i].setData(code.data(), code.size(), 0);
         else               ch[i].setData(nullptr, 0, 0);
     }
-    counter = 0; fadeStep = 0; fadeAcc = 0; masterAtten = 0; timerAcc = 0; lastMask = 0;
+    counter = 0; fadeStep = 0; fadeAcc = 0; masterAtten = 0; timerAcc = 0; lastMask = 0; musicTicks = 0;
     setTempo(120);
 }
 
@@ -437,7 +437,7 @@ void Sequencer::start(int num) {                             // sub_1001C620
         if (code.size() <= (size_t)start) ch[i].setData(nullptr, 0, 0);
         else                              ch[i].setData(code.data(), code.size(), start);
     }
-    counter = 0; fadeStep = 0; fadeAcc = 0; masterAtten = 0; timerAcc = 0; lastMask = 0;
+    counter = 0; fadeStep = 0; fadeAcc = 0; masterAtten = 0; timerAcc = 0; lastMask = 0; musicTicks = 0;
     setTempo(120);
     for (int i = 0; i < 11; i++) if (!song->ch[i].code.empty()) ch[i].state = 4;   // sub_1001C050: any NON-EMPTY vector
 }
@@ -452,6 +452,7 @@ void Sequencer::tick(unsigned& mask) {                       // sub_10022780
     int steps = timerAcc >> 10;
     timerAcc &= 0x3FF;
     if (steps != 0) {
+        musicTicks++;
         for (int j = 0; j < 11; j++)
             if (ch[j].active()) v7 |= (unsigned)ch[j].tick((mask & (1u << j)) == 0) << j;
         lastMask = v7;
