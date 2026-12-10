@@ -33,7 +33,7 @@ const char* const E_QUANT = "Quantize out of range (valid 1-8).";
 const char* const E_LEN = "Note length out of range (valid 1-16000 ticks).";
 const char* const E_SYNTAX = "Unknown command.";
 const char* const E_PITCH = "Note pitch out of range (octave, accidentals and transpose must give a note from 1 to 95).";
-const char* const E_BEND = "A pitch bend (note_target) cannot start from a rest.";
+const char* const E_BEND = "A pitch bend (for example c4_e4) must start from a note, not a rest, and needs a note letter after the '_'.";
 const char* const E_BENDW = "The pitch bend is too wide for the note length.";
 const char* const E_KEYSIG      = "Bad key signature: expected $SHARP{...} or $FLAT{...} containing only the note letters c d e f g a b.";
 const char* const E_OCTAVE = "Octave out of range (valid 0-7).";
@@ -94,16 +94,16 @@ int lenOne(const char*& p, int& acc, int& col, int def) {   // sub_1001D620
     bool pct = false;
     skipSp(p, col);
     if (*p == '%') { ++p; ++col; pct = true; skipSp(p, col); }
-    int v6 = parseInt(p, col, NONE);
-    if (v6 == NONE && pct) return 0;
-    if (v6 < 1) return 0;
-    if (!pct) v6 = (v6 == NONE) ? def : 192 / v6;
-    int v5 = v6;
+    int ticks = parseInt(p, col, NONE);
+    if (ticks == NONE && pct) return 0;
+    if (ticks < 1) return 0;
+    if (!pct) ticks = (ticks == NONE) ? def : 192 / ticks;
+    int dot = ticks;
     skipSp(p, col);
-    while (*p == '.') { ++p; ++col; v5 /= 2; v6 += v5; skipSp(p, col); }
+    while (*p == '.') { ++p; ++col; dot /= 2; ticks += dot; skipSp(p, col); }
     if (*p == '^')      { ++p; int r = lenOne(p, acc, col, def); acc += r; }
     else if (*p == '~') { ++p; int r = lenOne(p, acc, col, def); acc -= r; }
-    return v6 >= 1 ? v6 : 0;
+    return ticks >= 1 ? ticks : 0;
 }
 int parseLen(const char*& p, int& col, int def) {            // sub_1001F8B0
     int acc = 0;
@@ -310,22 +310,22 @@ struct Comp {
                 p += 3; col += 3;
                 put3(160, 0, 1); put2(0, 0);
             } else {
-                int op = 0, v30 = 0;
+                int opcode = 0, delay = 0;
                 bool chain = true;
-                if (*p == 'A') op = 161; else if (*p == 'P') op = 160;
+                if (*p == 'A') opcode = 161; else if (*p == 'P') opcode = 160;
                 ++p; ++col;
-                if (op == 0) Str = E_LFO;
-                int v31 = parseInt(p, col, NONE);
+                if (opcode == 0) Str = E_LFO;
+                int lfoType = parseInt(p, col, NONE);
                 chain = comma(p, col) && chain;
-                int v29 = parseInt(p, col, NONE);
+                int period = parseInt(p, col, NONE);
                 chain = comma(p, col) && chain;
-                int v32 = parseInt(p, col, NONE);
+                int depth = parseInt(p, col, NONE);
                 skipSp(p, col);
-                if (chain && *p == ',') { comma(p, col); v30 = parseInt(p, col, NONE); }
-                if (v32 < -128 || v32 > 127) { op += 2; v32 >>= 2; }
-                if ((unsigned)v31 > 4u || v29 < 1 || v29 > 100 || v32 < -128 || v32 > 127 || (unsigned)v30 > 100u) Str = E_LFO;
-                put3(op, v31, v29);
-                put2(v32, v30);
+                if (chain && *p == ',') { comma(p, col); delay = parseInt(p, col, NONE); }
+                if (depth < -128 || depth > 127) { opcode += 2; depth >>= 2; }
+                if ((unsigned)lfoType > 4u || period < 1 || period > 100 || depth < -128 || depth > 127 || (unsigned)delay > 100u) Str = E_LFO;
+                put3(opcode, lfoType, period);
+                put2(depth, delay);
             }
             break;
         }
@@ -453,7 +453,7 @@ struct Comp {
         }
 
         if (note >= 0) {
-            int v16 = note;
+            int startNote = note;                              // the note letter's own semitone: a pitch bend is measured from it to targetNote
             if (note < 127) note += c.transpose + 12 * c.octave;
             skipSp(p, col);
             while (*p == '+' || *p == '-') {
@@ -471,19 +471,19 @@ struct Comp {
                 ++p; ++col;
                 skipSp(p, col);
                 const char* q = p;
-                int cc = 0, v10 = 0;
+                int cc = 0, targetNote = 0;                    // targetNote: the semitone of the note after the '_' (octave moves, letter, accidentals)
                 bool scan = true;
                 while (scan) {
                     switch (*q) {
-                        case '<': v10 -= 12 * c.octDir; break;
-                        case '>': v10 += 12 * c.octDir; break;
-                        case 'a': v10 += c.keysig[5]; scan = false; break;
-                        case 'b': v10 += c.keysig[6]; scan = false; break;
-                        case 'c': v10 += c.keysig[0]; scan = false; break;
-                        case 'd': v10 += c.keysig[1]; scan = false; break;
-                        case 'e': v10 += c.keysig[2]; scan = false; break;
-                        case 'f': v10 += c.keysig[3]; scan = false; break;
-                        case 'g': v10 += c.keysig[4]; scan = false; break;
+                        case '<': targetNote -= 12 * c.octDir; break;
+                        case '>': targetNote += 12 * c.octDir; break;
+                        case 'a': targetNote += c.keysig[5]; scan = false; break;
+                        case 'b': targetNote += c.keysig[6]; scan = false; break;
+                        case 'c': targetNote += c.keysig[0]; scan = false; break;
+                        case 'd': targetNote += c.keysig[1]; scan = false; break;
+                        case 'e': targetNote += c.keysig[2]; scan = false; break;
+                        case 'f': targetNote += c.keysig[3]; scan = false; break;
+                        case 'g': targetNote += c.keysig[4]; scan = false; break;
                         default: break;
                     }
                     if (*q == 0) { Str = E_BEND; break; }      // guard (original would run off the buffer)
@@ -491,11 +491,11 @@ struct Comp {
                     skipSp(q, cc);
                 }
                 while (*q == '+' || *q == '-') {
-                    if (*q == '-') --v10; else ++v10;
+                    if (*q == '-') --targetNote; else ++targetNote;
                     ++q;
                     skipSp(q, cc);
                 }
-                int amount = (int16_t)(16 * (v16 - v10));
+                int amount = (int16_t)(16 * (startNote - targetNote));
                 put(144); put16(amount);
                 // The original divides here even when the length check above failed (len <= 0), which crashes the whole
                 // plugin with a division by zero.  The file is rejected either way (E_LEN), so skip the division.
@@ -532,9 +532,9 @@ struct Comp {
     }
 
     // sub_10021CA0 : one channel line.  Returns true on ERROR (matches the original).
-    bool channelLine(const char* a2, int line) {
-        lineStart = a2;
-        const char* p = a2;
+    bool channelLine(const char* lineText, int line) {
+        lineStart = lineText;
+        const char* p = lineText;
         int col = 0;
         int nch = S.x1Mode ? 11 : 6;
         char list[16]; int n = 0;
@@ -548,7 +548,7 @@ struct Comp {
                 p = body;
                 const char* prev = nullptr;
                 bool ok = true;
-                while (prev != p && *a2 != 0 && ok && *p != '\n' && *p != '\r') {
+                while (prev != p && *lineText != 0 && ok && *p != '\n' && *p != '\r') {
                     prev = p;
                     ok = command(p, line, col);
                     skipSp(p, col);
@@ -564,8 +564,8 @@ struct Comp {
     }
 
     // sub_1001CA10 : "@n={...}" / "@en={...}".  Returns true on ERROR.
-    bool defBlock(const char* a2, int line) {
-        const char* p = a2;
+    bool defBlock(const char* defText, int line) {
+        const char* p = defText;
         int col = 0;
         int values[256]; memset(values, 0, sizeof values);
         int count = 0, loopIndex = -1;
